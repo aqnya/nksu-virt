@@ -82,9 +82,16 @@ fi
 make "${make_args[@]}" -j"$JOBS" Image Image.gz
 make "${make_args[@]}" modules_prepare
 
-if [ ! -s out/Module.symvers ]; then
-    echo "error: out/Module.symvers is missing after the kernel build" >&2
+if [ ! -s out/vmlinux.symvers ]; then
+    echo "error: out/vmlinux.symvers is missing after the kernel build" >&2
     exit 1
+fi
+# Building only Image skips the modules target, so modpost leaves the exported
+# vmlinux symbols in vmlinux.symvers instead of Module.symvers. External module
+# builds read Module.symvers; for nksu (which only needs vmlinux exports) the
+# vmlinux-only list is sufficient and avoids compiling every GKI module.
+if [ ! -s out/Module.symvers ]; then
+    cp out/vmlinux.symvers out/Module.symvers
 fi
 
 cp out/arch/arm64/boot/Image "$OUT/Image"

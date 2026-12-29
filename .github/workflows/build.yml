@@ -193,17 +193,26 @@ jobs:
             echo "Failed run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
             tail -n 400 out/build.log
+            if [ -s out/qemu-smoke.log ]; then
+              echo
+              echo "=== qemu-smoke.log (tail) ==="
+              tail -n 400 out/qemu-smoke.log
+            fi
           } > out/build-failure.log
+          assets=(out/build-failure.log out/build.log)
+          if [ -s out/qemu-smoke.log ]; then
+            assets+=(out/qemu-smoke.log)
+          fi
           tag="nksu-virt-debug"
           title="NekoSU virt kernel (debug logs)"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" out/build-failure.log out/build.log --clobber
+            gh release upload "$tag" "${assets[@]}" --clobber
             gh release edit "$tag" --title "$title" --prerelease \
               --notes "Build failure logs for nksu-virt."
           else
             gh release create "$tag" --title "$title" --prerelease \
               --target "$GITHUB_SHA" --notes "Build failure logs for nksu-virt." \
-              out/build-failure.log out/build.log
+              "${assets[@]}"
           fi
 
       - name: Publish rolling prerelease
