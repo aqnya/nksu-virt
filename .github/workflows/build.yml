@@ -105,10 +105,15 @@ jobs:
             ccache-nksu-virt-${{ hashFiles('config.env', 'config/virt.fragment') }}-
 
       - name: Build virt kernel
-        run: bash scripts/build-kernel.sh
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          bash scripts/build-kernel.sh 2>&1 | tee out/build.log
 
       - name: Build nksu.ko
-        run: bash scripts/build-nksu.sh
+        run: |
+          set -euo pipefail
+          bash scripts/build-nksu.sh 2>&1 | tee -a out/build.log
 
       - name: Save ccache
         if: always()
@@ -172,6 +177,34 @@ jobs:
             out/source-info.txt
             out/release-notes.txt
             out/SHA256SUMS
+
+      - name: Publish failure log (prerelease)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          if [ ! -s out/build.log ]; then
+            printf 'No build log was produced before the failure.\n' > out/build.log
+          fi
+          {
+            echo "Failed run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            tail -n 400 out/build.log
+          } > out/build-failure.log
+          tag="nksu-virt-debug"
+          title="NekoSU virt kernel (debug logs)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" out/build-failure.log out/build.log --clobber
+            gh release edit "$tag" --title "$title" --prerelease \
+              --notes "Build failure logs for nksu-virt."
+          else
+            gh release create "$tag" --title "$title" --prerelease \
+              --target "$GITHUB_SHA" --notes "Build failure logs for nksu-virt." \
+              out/build-failure.log out/build.log
+          fi
 
       - name: Publish rolling prerelease
         if: success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
