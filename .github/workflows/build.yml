@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Build virt kernel
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build.yml"
+      - "config.env"
+      - "config/**"
+      - "scripts/**"
+      - "guest/**"
+  workflow_dispatch:
+    inputs:
+      nksu_ref:
+        description: "NekoSU branch/tag/commit (empty = config.env default main)"
+        required: false
+        default: ""
+        type: string
+      kernel_branch:
+        description: "kernel/common branch (empty = android16-6.12)"
+        required: false
+        default: ""
+        type: string
+      kernel_ref:
+        description: "kernel/common commit (empty = branch tip)"
+        required: false
+        default: ""
+        type: string
+      debug:
+        description: "Build nksu.ko in debug mode"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: nksu-virt-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  CC: "ccache clang"
+  HOSTCC: "ccache clang"
+  HOSTCXX: "ccache clang++"
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: "2G"
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_NOHASHDIR: "true"
+  CCACHE_UMASK: "022"
+  NKSU_REF: ${{ inputs.nksu_ref }}
+  KERNEL_BRANCH: ${{ inputs.kernel_branch }}
+  KERNEL_REF: ${{ inputs.kernel_ref }}
+  NKSU_DEBUG: ${{ github.event_name == 'workflow_dispatch' && inputs.debug == false && 'n' || 'y' }}
+
+jobs:
+  build:
+    name: Build virt kernel + nksu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc \
+            /usr/local/share/boost /usr/share/swift
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev dwarves cpio xz-utils zstd lz4 \
+            device-tree-compiler gcc-aarch64-linux-gnu ccache qemu-system-arm \
+            curl ca-certificates git python3 kmod
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 19
+          sudo apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19 libclang-rt-19-dev
+          for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump \
+                   llvm-readelf llvm-strip llvm-ranlib llvm-size llvm-symbolizer \
+                   llvm-profdata llvm-cov opt llc llvm-as llvm-dis llvm-link; do
+            if [ -x "/usr/bin/${t}-19" ]; then
+              sudo ln -sf "/usr/bin/${t}-19" "/usr/local/bin/${t}"
+            fi
+          done
+          clang --version
+          ld.lld --version
+          aarch64-linux-gnu-gcc --version | head -1
+          qemu-system-aarch64 --version | head -1
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v6
+        with:
+          path: .ccache
+          key: ccache-nksu-virt-${{ hashFiles('config.env', 'config/virt.fragment') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-nksu-virt-${{ hashFiles('config.env', 'config/virt.fragment') }}-
+
+      - name: Build virt kernel
+        run: bash scripts/build-kernel.sh
+
+      - name: Build nksu.ko
+        run: bash scripts/build-nksu.sh
+
+      - name: Save ccache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .ccache
+          key: ccache-nksu-virt-${{ hashFiles('config.env', 'config/virt.fragment') }}-${{ github.run_id }}
+
+      - name: Build initramfs
+        run: bash scripts/make-initramfs.sh
+
+      - name: QEMU smoke test (load nksu.ko)
+        run: bash scripts/run-qemu.sh
+
+      - name: Package release assets
+        if: success()
+        run: |
+          set -euo pipefail
+          source config.env
+          {
+            echo "Rolling prerelease of the QEMU virt/aarch64 kernel test image."
+            echo
+            cat out/source-info.txt
+            echo "workflow_run=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            echo "Assets:"
+            echo "- Image / Image.gz: GKI ${KERNEL_BRANCH} with config/virt.fragment"
+            echo "- nksu.ko: out-of-tree NekoSU module built against this kernel"
+            echo "- initramfs.cpio.gz: minimal init that loads nksu.ko and checks /proc/modules"
+            echo "- kernel.config / System.map: build config and symbol map"
+            echo "- qemu-smoke.log: QEMU serial log proving nksu.ko loaded"
+            echo
+            echo "Run locally:"
+            echo "qemu-system-aarch64 -machine virt -cpu cortex-a72 -m 2048 -smp 2 \\"
+            echo "  -kernel Image -initrd initramfs.cpio.gz -nographic -no-reboot -nic none \\"
+            echo "  -append 'console=ttyAMA0 earlycon=pl011,0x09000000 androidboot.hardware=ranchu androidboot.selinux=permissive loglevel=7 panic=-1'"
+            echo
+            echo "Debug test image only; do not flash to a phone."
+          } > out/release-notes.txt
+          (cd out && sha256sum \
+            Image Image.gz nksu.ko kernel.config System.map initramfs.cpio.gz \
+            qemu-smoke.log source-info.txt release-notes.txt > SHA256SUMS)
+          ls -lh out
+          cat out/SHA256SUMS
+
+      - name: Upload workflow artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nksu-virt-${{ github.run_number }}
+          if-no-files-found: warn
+          path: |
+            out/Image
+            out/Image.gz
+            out/nksu.ko
+            out/kernel.config
+            out/System.map
+            out/initramfs.cpio.gz
+            out/qemu-smoke.log
+            out/source-info.txt
+            out/release-notes.txt
+            out/SHA256SUMS
+
+      - name: Publish rolling prerelease
+        if: success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          source config.env
+          tag="${RELEASE_TAG}"
+          title="NekoSU virt kernel (prerelease)"
+          assets=(
+            out/Image out/Image.gz out/nksu.ko out/kernel.config out/System.map
+            out/initramfs.cpio.gz out/qemu-smoke.log out/source-info.txt
+            out/release-notes.txt out/SHA256SUMS
+          )
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+            gh release edit "$tag" --title "$title" --prerelease \
+              --notes-file out/release-notes.txt
+          else
+            gh release create "$tag" --title "$title" --prerelease \
+              --target "$GITHUB_SHA" --notes-file out/release-notes.txt \
+              "${assets[@]}"
+          fi
