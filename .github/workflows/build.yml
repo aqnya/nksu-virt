@@ -78,7 +78,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libssl-dev libelf-dev dwarves cpio xz-utils zstd lz4 \
-            device-tree-compiler gcc-aarch64-linux-gnu ccache qemu-system-arm \
+            device-tree-compiler gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            linux-libc-dev-arm64-cross ccache qemu-system-arm \
             curl ca-certificates git python3 kmod
           wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
           chmod +x /tmp/llvm.sh
@@ -124,10 +125,14 @@ jobs:
           key: ccache-nksu-virt-${{ hashFiles('config.env', 'config/virt.fragment') }}-${{ github.run_id }}
 
       - name: Build initramfs
-        run: bash scripts/make-initramfs.sh
+        run: |
+          set -euo pipefail
+          bash scripts/make-initramfs.sh 2>&1 | tee -a out/build.log
 
       - name: QEMU smoke test (load nksu.ko)
-        run: bash scripts/run-qemu.sh
+        run: |
+          set -euo pipefail
+          bash scripts/run-qemu.sh 2>&1 | tee -a out/build.log
 
       - name: Package release assets
         if: success()
