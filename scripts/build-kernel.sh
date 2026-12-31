@@ -64,6 +64,7 @@ check_config() {
     fi
 }
 
+check_config CONFIG_BPF_SYSCALL y
 check_config CONFIG_KPROBES y
 check_config CONFIG_SECURITY_SELINUX y
 check_config CONFIG_KALLSYMS_ALL y

@@ -1,7 +1,9 @@
 # Config fragment merged on top of gki_defconfig (android16-6.12) for a
 # QEMU virt/aarch64 guest and external kernel module builds.
 
-# nksu needs the Android GKI hooks: kprobes, tracepoints, SELinux, kallsyms.
+# External modules may rely on bpf() syscall and the Android GKI hooks
+# (kprobes, tracepoints, SELinux, kallsyms).
+CONFIG_BPF_SYSCALL=y
 CONFIG_KPROBES=y
 CONFIG_KALLSYMS_ALL=y
 CONFIG_SECURITY_SELINUX=y
