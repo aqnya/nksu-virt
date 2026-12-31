@@ -98,6 +98,7 @@ cp out/arch/arm64/boot/Image "$OUT/Image"
 cp out/arch/arm64/boot/Image.gz "$OUT/Image.gz"
 cp out/.config "$OUT/kernel.config"
 cp out/System.map "$OUT/System.map"
+write_source_info
 
 echo "Kernel artifacts:"
 ls -lh "$OUT/Image" "$OUT/Image.gz" "$OUT/kernel.config" "$OUT/System.map"

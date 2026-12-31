@@ -1,5 +1,5 @@
 # Config fragment merged on top of gki_defconfig (android16-6.12) for a
-# QEMU virt/aarch64 guest that can load the out-of-tree nksu.ko.
+# QEMU virt/aarch64 guest and external kernel module builds.
 
 # nksu needs the Android GKI hooks: kprobes, tracepoints, SELinux, kallsyms.
 CONFIG_KPROBES=y

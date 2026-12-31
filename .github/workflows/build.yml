@@ -9,14 +9,8 @@ on:
       - "config.env"
       - "config/**"
       - "scripts/**"
-      - "guest/**"
   workflow_dispatch:
     inputs:
-      nksu_ref:
-        description: "NekoSU branch/tag/commit (empty = config.env default main)"
-        required: false
-        default: ""
-        type: string
       kernel_branch:
         description: "kernel/common branch (empty = android16-6.12)"
         required: false
@@ -27,11 +21,6 @@ on:
         required: false
         default: ""
         type: string
-      debug:
-        description: "Build nksu.ko in debug mode"
-        required: false
-        default: true
-        type: boolean
 
 concurrency:
   group: nksu-virt-${{ github.ref }}
@@ -39,7 +28,6 @@ concurrency:
 
 permissions:
   contents: write
-  actions: read
 
 env:
   CC: "ccache clang"
@@ -50,14 +38,12 @@ env:
   CCACHE_BASEDIR: ${{ github.workspace }}
   CCACHE_NOHASHDIR: "true"
   CCACHE_UMASK: "022"
-  NKSU_REF: ${{ inputs.nksu_ref }}
   KERNEL_BRANCH: ${{ inputs.kernel_branch }}
   KERNEL_REF: ${{ inputs.kernel_ref }}
-  NKSU_DEBUG: ${{ github.event_name == 'workflow_dispatch' && inputs.debug == false && 'n' || 'y' }}
 
 jobs:
   build:
-    name: Build virt kernel + nksu
+    name: Build virt kernel
     runs-on: ubuntu-24.04
     timeout-minutes: 240
 
@@ -79,8 +65,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libssl-dev libelf-dev dwarves cpio xz-utils zstd lz4 \
             device-tree-compiler gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
-            linux-libc-dev-arm64-cross ccache qemu-system-arm \
-            curl ca-certificates git python3 kmod
+            linux-libc-dev-arm64-cross ccache \
+            curl ca-certificates git python3
           wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
           chmod +x /tmp/llvm.sh
           sudo /tmp/llvm.sh 19
@@ -95,7 +81,6 @@ jobs:
           clang --version
           ld.lld --version
           aarch64-linux-gnu-gcc --version | head -1
-          qemu-system-aarch64 --version | head -1
 
       - name: Restore ccache
         uses: actions/cache/restore@v6
@@ -111,10 +96,10 @@ jobs:
           mkdir -p out
           bash scripts/build-kernel.sh 2>&1 | tee out/build.log
 
-      - name: Build nksu.ko
+      - name: Package kernel build environment
         run: |
           set -euo pipefail
-          bash scripts/build-nksu.sh 2>&1 | tee -a out/build.log
+          bash scripts/package-kernel-env.sh 2>&1 | tee -a out/build.log
 
       - name: Save ccache
         if: always()
@@ -124,44 +109,36 @@ jobs:
           path: .ccache
           key: ccache-nksu-virt-${{ hashFiles('config.env', 'config/virt.fragment') }}-${{ github.run_id }}
 
-      - name: Build initramfs
-        run: |
-          set -euo pipefail
-          bash scripts/make-initramfs.sh 2>&1 | tee -a out/build.log
-
-      - name: QEMU smoke test (load nksu.ko)
-        run: |
-          set -euo pipefail
-          bash scripts/run-qemu.sh 2>&1 | tee -a out/build.log
-
       - name: Package release assets
         if: success()
         run: |
           set -euo pipefail
           source config.env
           {
-            echo "Rolling prerelease of the QEMU virt/aarch64 kernel test image."
+            echo "Rolling prerelease of the QEMU virt/aarch64 GKI kernel and its module build environment."
             echo
             cat out/source-info.txt
             echo "workflow_run=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
             echo "Assets:"
             echo "- Image / Image.gz: GKI ${KERNEL_BRANCH} with config/virt.fragment"
-            echo "- nksu.ko: out-of-tree NekoSU module built against this kernel"
-            echo "- initramfs.cpio.gz: minimal init that loads nksu.ko and checks /proc/modules"
+            echo "- kernel-env.tar.zst: kernel source + prepared out/ for out-of-tree module builds"
             echo "- kernel.config / System.map: build config and symbol map"
-            echo "- qemu-smoke.log: QEMU serial log proving nksu.ko loaded"
             echo
-            echo "Run locally:"
+            echo "Module build environment:"
+            echo "tar --zstd -xf kernel-env.tar.zst && cd kernel-env && source ./env.sh"
+            echo "make -C \"\$KERNEL_SRC\" O=\"\$KERNEL_OUT\" M=/path/to/module modules"
+            echo
+            echo "QEMU boot (no smoke test in CI):"
             echo "qemu-system-aarch64 -machine virt -cpu cortex-a72 -m 2048 -smp 2 \\"
-            echo "  -kernel Image -initrd initramfs.cpio.gz -nographic -no-reboot -nic none \\"
+            echo "  -kernel Image -nographic -no-reboot -nic none \\"
             echo "  -append 'console=ttyAMA0 earlycon=pl011,0x09000000 androidboot.hardware=ranchu androidboot.selinux=permissive loglevel=7 panic=-1'"
             echo
-            echo "Debug test image only; do not flash to a phone."
+            echo "Debug/test image only; do not flash to a phone."
           } > out/release-notes.txt
           (cd out && sha256sum \
-            Image Image.gz nksu.ko kernel.config System.map initramfs.cpio.gz \
-            qemu-smoke.log source-info.txt release-notes.txt > SHA256SUMS)
+            Image Image.gz kernel-env.tar.zst kernel.config System.map \
+            source-info.txt release-notes.txt > SHA256SUMS)
           ls -lh out
           cat out/SHA256SUMS
 
@@ -174,11 +151,9 @@ jobs:
           path: |
             out/Image
             out/Image.gz
-            out/nksu.ko
+            out/kernel-env.tar.zst
             out/kernel.config
             out/System.map
-            out/initramfs.cpio.gz
-            out/qemu-smoke.log
             out/source-info.txt
             out/release-notes.txt
             out/SHA256SUMS
@@ -198,26 +173,17 @@ jobs:
             echo "Failed run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
             tail -n 400 out/build.log
-            if [ -s out/qemu-smoke.log ]; then
-              echo
-              echo "=== qemu-smoke.log (tail) ==="
-              tail -n 400 out/qemu-smoke.log
-            fi
           } > out/build-failure.log
-          assets=(out/build-failure.log out/build.log)
-          if [ -s out/qemu-smoke.log ]; then
-            assets+=(out/qemu-smoke.log)
-          fi
           tag="nksu-virt-debug"
           title="NekoSU virt kernel (debug logs)"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "${assets[@]}" --clobber
+            gh release upload "$tag" out/build-failure.log out/build.log --clobber
             gh release edit "$tag" --title "$title" --prerelease \
               --notes "Build failure logs for nksu-virt."
           else
             gh release create "$tag" --title "$title" --prerelease \
               --target "$GITHUB_SHA" --notes "Build failure logs for nksu-virt." \
-              "${assets[@]}"
+              out/build-failure.log out/build.log
           fi
 
       - name: Publish rolling prerelease
@@ -231,9 +197,8 @@ jobs:
           tag="${RELEASE_TAG}"
           title="NekoSU virt kernel (prerelease)"
           assets=(
-            out/Image out/Image.gz out/nksu.ko out/kernel.config out/System.map
-            out/initramfs.cpio.gz out/qemu-smoke.log out/source-info.txt
-            out/release-notes.txt out/SHA256SUMS
+            out/Image out/Image.gz out/kernel-env.tar.zst out/kernel.config
+            out/System.map out/source-info.txt out/release-notes.txt out/SHA256SUMS
           )
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "${assets[@]}" --clobber
